@@ -1,0 +1,8 @@
+*.pyc
+__pycache__/
+.ruff_cache/
+config.ini
+*.xml
+*.log
+*.pem
+.env
