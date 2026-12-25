@@ -13,7 +13,7 @@ fi
 /usr/bin/python3 switch.py --check
 /usr/bin/python3 monitor.py --check
 install -d "$dest" "$unit" "$apps"
-install -m644 settings.py switch.py monitor.py "$dest/"
+install -m644 settings.py switch.py traffic.py monitor.py "$dest/"
 install -m644 syncthing-cable-switch.service "$unit/"
 cat > "$apps/local.syncthing.CableSwitch.desktop" <<DESKTOP
 [Desktop Entry]

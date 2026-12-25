@@ -74,6 +74,10 @@ SharedLab/
 
 在一次检查中，Windows 已经拥有全部文件，Ubuntu 却只收到了约四分之一。只看发送端的 100%，很容易提前关机。为了解决“现在能不能带走电脑”这个问题，我做了一个 GTK 监视器。
 
+![同步监视器中的下载与上传曲线（模拟数据）](monitor-preview.png)
+
+两条曲线分别显示 Ubuntu 从对端下载和向对端上传的速度，按各自最近 60 秒的峰值缩放。比较大小时请看数字和单位，悬停在曲线上可查看峰值。窗口只在内存中保留样本。断线、连接切换、计数回退或采样间隔超过 8 秒时会断开曲线，下一次有效采样后继续绘制。
+
 - 每 2 秒刷新连接方式、收发速率、两端完成度、剩余字节和待删除项目。
 - 用最近约 30 秒的剩余量变化估算时间。速率按设备统计，剩余量按选定文件夹统计。若还有其他文件夹在同步，两者不一定对应。
 - 只有在远端状态有效、两端都没有待处理项目且本地空闲时，连续三次确认后才显示完成。监视器保持运行时，还可以在本轮同步结束时发出桌面通知。
@@ -118,7 +122,7 @@ Windows 在专用以太网适配器的 IPv4 属性中填写地址，子网掩码
 适用环境为 Ubuntu 22.04、Python 3.10+、systemd 用户会话、iproute2、GTK 3 和 Syncthing 2.2。要求默认本机 HTTP 管理地址及 `~/.local/state/syncthing/config.xml`。使用运行 Syncthing 的普通用户操作。
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-3.0 iproute2
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 iproute2
 mkdir -p ~/.config/syncthing-cable-switch
 cp -n config.example.ini ~/.config/syncthing-cable-switch/config.ini
 nano ~/.config/syncthing-cable-switch/config.ini
@@ -147,6 +151,7 @@ ip route get 192.168.77.1
 
 ```bash
 python3 test_switch.py
+python3 test_traffic.py
 systemctl --user disable --now syncthing-cable-switch.service
 ```
 

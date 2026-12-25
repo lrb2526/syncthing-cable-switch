@@ -5,6 +5,9 @@ import threading
 import time
 
 import gi
+from traffic import Traffic
+
+gi.require_foreign("cairo")
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
@@ -57,7 +60,7 @@ def left(a, b):
 
 def state(c, a, b):
     if c.get("cableLost"):
-        return "网线断开，等待重新连接"
+        return "网线断开，等待重连"
     if not c["connected"] and not c.get("paused"):
         return "Windows 未连接，等待重连"
     if (
@@ -87,45 +90,85 @@ if "--check" in sys.argv:
 app = Gtk.Application(application_id="local.syncthing.CableSwitch")
 
 
+def row(parent):
+    line = Gtk.Box(spacing=10)
+    parent.pack_start(line, False, False, 0)
+    return line
+
+
+def label(parent, small=False, right=False):
+    item = Gtk.Label(xalign=1 if right else 0)
+    if small:
+        item.get_style_context().add_class("muted")
+    parent.pack_start(item, right, right, 0)
+    return item
+
+
 class Monitor:
     def __init__(self):
         self.history = collections.deque(maxlen=16)
-        self.busy = False
-        self.pending = False
+        self.traffic = Traffic()
+        self.busy = self.pending = False
         self.count = 0
-        self.win = Gtk.ApplicationWindow(application=app, title=FOLDER + " 同步监视器")
-        self.win.set_default_size(440, -1)
-        self.win.set_icon_name("folder-sync")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=19)
-        self.win.add(box)
-
-        def label():
-            widget = Gtk.Label(xalign=0)
-            box.pack_start(widget, False, False, 0)
-            return widget
-
-        self.status = label()
-        self.route = label()
-        self.rate = label()
-        self.eta = label()
-        self.rows = []
-        for name in ["Ubuntu", "Windows"]:
-            box.add(Gtk.Separator())
-            desc = label()
-            bar = Gtk.ProgressBar()
-            box.add(bar)
-            self.rows.append((name, desc, bar, label()))
-        box.add(Gtk.Separator())
-        self.note = label()
-        footer = Gtk.Box(spacing=12)
-        box.add(footer)
-        pin = Gtk.CheckButton(label="窗口置顶")
-        pin.connect("toggled", lambda w: self.win.set_keep_above(w.get_active()))
-        footer.pack_start(pin, False, False, 0)
-        footer.pack_end(
-            Gtk.LinkButton.new_with_label(URL, "打开 Syncthing"), False, False, 0
+        self.win = Gtk.ApplicationWindow(
+            application=app, title=FOLDER + " · 同步监视器"
         )
-        self.status.set_text("正在读取本机同步状态…")
+        self.win.set_default_size(410, -1)
+        self.win.set_icon_name("folder-sync")
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        self.win.add(panel)
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+        .muted {font-size: 0.88em; opacity: 0.78;}
+        .meter {background-color: alpha(@theme_fg_color,0.045); border-radius:10px; padding:10px;}
+        progressbar trough, progressbar progress {min-height:5px; border:none; border-radius:4px;}
+        progressbar trough {background:alpha(@theme_fg_color,0.12);}
+        progressbar progress {background:#159c88;}
+        """)
+        Gtk.StyleContext.add_provider_for_screen(
+            self.win.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        top = row(panel)
+        self.status = label(top)
+        self.route = label(top, True, True)
+        meters = row(panel)
+        meters.set_homogeneous(True)
+        self.rates = []
+        for i, (name, tint) in enumerate(
+            [("↓ 下载", "#129c88"), ("↑ 上传", "#5189e2")]
+        ):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            card.get_style_context().add_class("meter")
+            meters.add(card)
+            title = row(card)
+            label(title).set_markup(f'<b><span foreground="{tint}">{name}</span></b>')
+            label(title, True, True).set_text("近 60 秒")
+            rate = label(card)
+            graph = Gtk.DrawingArea()
+            graph.set_size_request(136, 42)
+            rgb = tuple(bytes.fromhex(tint[1:]))
+            graph.connect("draw", self.traffic.draw, i, tuple(v / 255 for v in rgb))
+            card.add(graph)
+            self.rates.append((rate, graph))
+        info = row(panel)
+        self.eta = label(info)
+        self.total = label(info, True, True)
+        self.rows = []
+        for name in ("Ubuntu", "Windows"):
+            line = row(panel)
+            desc = label(line)
+            detail = label(line, True, True)
+            bar = Gtk.ProgressBar()
+            panel.add(bar)
+            self.rows.append((name, desc, bar, detail))
+        panel.add(Gtk.Separator())
+        footer = row(panel)
+        pin = Gtk.CheckButton(label="置顶")
+        pin.connect("toggled", lambda w: self.win.set_keep_above(w.get_active()))
+        footer.add(pin)
+        self.note = label(footer, True, True)
+        footer.add(Gtk.LinkButton.new_with_label(URL, "Syncthing ↗"))
+        self.status.set_text("正在读取同步状态…")
         self.win.show_all()
         self.poll()
         GLib.timeout_add_seconds(2, self.poll)
@@ -145,14 +188,22 @@ class Monitor:
 
     def update(self, data):
         self.busy = False
-        self.note.set_text(
-            time.strftime("%H:%M:%S") + " 更新   ·   关闭此窗口不会停止同步"
-        )
+        now = time.monotonic()
+        self.note.set_text(time.strftime("%H:%M:%S 更新"))
+        speeds = self.traffic.record(now, data[0] if data else None)
+        for i, (rate, graph) in enumerate(self.rates):
+            value = size(speeds[i]) + "/s" if speeds else "—"
+            rate.set_markup(f'<span size="x-large" weight="bold">{value}</span>')
+            peak = max((v[i] for _, v in self.traffic.samples if v), default=None)
+            graph.set_tooltip_text(
+                "近 60 秒峰值  " + size(peak) + "/s" if peak is not None else "等待采样"
+            )
+            graph.queue_draw()
         if data is None:
             self.history.clear()
             self.count = 0
             self.status.set_text("无法读取 Syncthing，正在重试")
-            for widget in [self.rate, self.route, self.eta]:
+            for widget in [self.total, self.route, self.eta]:
                 widget.set_text("—")
             for name, desc, bar, line in self.rows:
                 desc.set_text(name + "   状态未知")
@@ -172,7 +223,7 @@ class Monitor:
                 and c["inBytesTotal"] - rx < 4096
                 and c["outBytesTotal"] - tx < 4096
             ):
-                status = "暂无传输进展，请检查连接"
+                status = "传输暂时停滞"
         ready = status == "两端已同步"
         self.count = self.count + 1 if ready else 0
         if ready and self.count < 3:
@@ -203,10 +254,8 @@ class Monitor:
             if c.get("isLocal")
             else "直连"
         )
-        self.route.set_text(
-            FOLDER + "   ·   " + route + "   ·   总量 " + size(a["globalBytes"])
-        )
-        now = time.monotonic()
+        self.route.set_text(route)
+        self.total.set_text("总量 " + size(a["globalBytes"]))
         remaining = sum(x[0] for x in rows)
         sig = (c.get("startedAt"), addr, valid, a["globalBytes"])
         if self.history and (
@@ -214,16 +263,7 @@ class Monitor:
         ):
             self.history.clear()
         point = (now, c["inBytesTotal"], c["outBytesTotal"], remaining, sig)
-        rate = "接收 —      发送 —"
-        if self.history and online:
-            prev = self.history[-1]
-            speeds = [
-                size(max(0, (point[i] - prev[i]) / (now - prev[0]))) + "/s"
-                for i in (1, 2)
-            ]
-            rate = "接收  " + speeds[0] + "       发送  " + speeds[1]
         self.history.append(point)
-        self.rate.set_markup("<b>" + rate + "</b>")
         estimate = "—"
         if done:
             estimate = "已完成"
@@ -238,7 +278,7 @@ class Monitor:
                     if delta > 0
                     else "进度波动，暂无法估算"
                 )
-        self.eta.set_text("预计剩余时间   " + estimate)
+        self.eta.set_text("同步完成" if done else "预计剩余   " + estimate)
         for i, (name, desc, bar, line) in enumerate(self.rows):
             n, items, deletes = rows[i]
             if i and not valid:
@@ -249,12 +289,13 @@ class Monitor:
             total = (b if i else a)["globalBytes"]
             frac = max(0, min(1, 1 - n / max(1, total)))
             desc.set_markup(
-                f"<b>{name}    {min(frac * 100, 99.9) if n else 100:.1f}%</b>    按数据量"
+                f"<b>{name}    {min(frac * 100, 99.9) if n else 100:.1f}%</b>"
             )
             bar.set_fraction(frac)
-            line.set_text(
-                f"剩余 {size(n)}    ·    待处理 {items:,} 项    ·    待删除 {deletes:,} 项"
-            )
+            detail = f"剩余 {size(n)} · {items:,} 项" if n or items else "无待传项目"
+            if deletes:
+                detail += f" · 待删除 {deletes:,} 项"
+            line.set_text(detail)
 
 
 def activate(application):
